@@ -3,12 +3,12 @@
  * Handles agricultural Q&A, Multimodal Plant Disease Vision Analysis, and Offline Agronomy Knowledge Base
  */
 
-// Fallback / Public Dev Key for Agricultural Education & Demo (can be overridden via ENV)
+// Read the key from an environment variable. Never put a real key directly in source code.
 const GEMINI_API_KEY =
     (typeof process !== "undefined" && process.env?.REACT_APP_GEMINI_API_KEY) ||
     (typeof process !== "undefined" && process.env?.GEMINI_API_KEY) ||
     (typeof process !== "undefined" && process.env?.VITE_GEMINI_API_KEY) ||
-    "AIzaSyDWbDrYwAbAaA57bwnNprRnQ00xmZTdIxM";
+    "";
 
 // Pre-compiled comprehensive plant pathology knowledge base for offline resilience
 export const OFFLINE_DISEASE_DATABASE = {
@@ -212,11 +212,15 @@ export const OFFLINE_DISEASE_DATABASE = {
  * Direct Gemini REST generator with fallback models
  */
 async function callGeminiREST(contents, generationConfig = {}) {
+    if (!GEMINI_API_KEY) {
+        throw new Error("GEMINI_API_KEY is not configured");
+    }
+
     const models = [
-        "gemini-1.5-flash",
-        "gemini-1.5-flash-latest",
-        "gemini-2.0-flash",
-        "gemini-pro"
+        "gemini-3-flash-preview",
+        "gemini-flash-latest",
+        "gemini-flash-lite-latest",
+        "gemini-2.5-flash-lite"
     ];
 
     let lastError = null;

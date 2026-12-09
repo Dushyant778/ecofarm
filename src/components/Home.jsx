@@ -31,6 +31,7 @@ import {
     Volume2
 } from "lucide-react";
 import { useFarmStore, translations } from "../utils/languageStore";
+import { getAIResponse } from "../utils/geminiAPI";
 
 export default function Home() {
     const {
@@ -230,6 +231,44 @@ export default function Home() {
     const estFertilizerSaved = (landAcre * 1450).toLocaleString("en-IN");
     const estWaterSaved = (landAcre * 120000).toLocaleString("en-IN");
 
+    // AI Kisan Agent chat state
+    const [agentInput, setAgentInput] = useState("");
+    const [agentMessages, setAgentMessages] = useState([]);
+    const [isAgentLoading, setIsAgentLoading] = useState(false);
+
+    const handleAgentSend = async (questionText) => {
+        const question = (questionText || agentInput).trim();
+        if (!question || isAgentLoading) return;
+
+        setAgentMessages((current) => [
+            ...current,
+            { role: "user", text: question }
+        ]);
+        setAgentInput("");
+        setIsAgentLoading(true);
+
+        try {
+            const answer = await getAIResponse(question, language);
+            setAgentMessages((current) => [
+                ...current,
+                { role: "assistant", text: answer }
+            ]);
+        } catch (error) {
+            setAgentMessages((current) => [
+                ...current,
+                {
+                    role: "assistant",
+                    text: language === "hi"
+                        ? "माफ़ करें, अभी जवाब नहीं मिल पाया। कृपया फिर कोशिश करें।"
+                        : "Sorry, I could not prepare a response right now. Please try again.",
+                    error: true
+                }
+            ]);
+        } finally {
+            setIsAgentLoading(false);
+        }
+    };
+
     return (
         <div className="min-h-screen bg-slate-50 text-gray-800 font-sans overflow-x-hidden selection:bg-green-500 selection:text-white">
             
@@ -345,6 +384,144 @@ export default function Home() {
                             <p className="text-xs font-semibold text-gray-500">
                                 {language === "hi" ? "कृषि विशेषज्ञ AI" : "Agronomist AI"}
                             </p>
+                        </div>
+                    </div>
+                </div>
+            </section>
+
+            {/* AI KISAN AGENT SECTION */}
+            <section className="py-16 px-4 sm:px-6 lg:px-8 bg-white">
+                <div className="max-w-7xl mx-auto">
+                    <div className="overflow-hidden rounded-[2rem] border border-emerald-200/80 bg-gradient-to-br from-emerald-950 via-green-900 to-teal-900 shadow-2xl shadow-emerald-900/15">
+                        <div className="grid lg:grid-cols-[0.8fr_1.2fr]">
+                            <div className="p-7 sm:p-10 text-white flex flex-col justify-between">
+                                <div>
+                                    <div className="inline-flex items-center gap-2 rounded-full border border-emerald-300/30 bg-white/10 px-3 py-1.5 text-xs font-bold uppercase tracking-wider text-emerald-100">
+                                        <Sparkles className="h-3.5 w-3.5 text-yellow-300" />
+                                        {language === "hi" ? "AI कृषि सलाहकार" : "AI Agricultural Advisor"}
+                                    </div>
+                                    <h2 className="mt-5 text-3xl sm:text-4xl font-black leading-tight">
+                                        {language === "hi" ? "पूछें अपने Kisan Mitra से" : "Ask Your Kisan Mitra"}
+                                    </h2>
+                                    <p className="mt-4 max-w-lg text-emerald-100/85 leading-relaxed">
+                                        {language === "hi"
+                                            ? "फसल, खाद, सिंचाई, रोग और मंडी से जुड़ा कोई भी सवाल सीधी भाषा में पूछें।"
+                                            : "Get practical answers for crop care, fertilizer dosage, irrigation, disease and mandi decisions."}
+                                    </p>
+                                </div>
+
+                                <div className="mt-8 grid gap-2.5">
+                                    {(language === "hi" ? [
+                                        "गेहूं में पीली पत्तियों का कारण और इलाज बताएं",
+                                        "आलू की पिछेता झुलसा में कितनी दवा दें?",
+                                        "आज सिंचाई करनी चाहिए या बारिश से पहले रुकना है?"
+                                    ] : [
+                                        "Why are the leaves on my wheat crop turning yellow?",
+                                        "What fertilizer dose is best for 3 acres of sugarcane?",
+                                        "How should I treat early blight on tomato plants?"
+                                    ]).map((suggestion) => (
+                                        <button
+                                            key={suggestion}
+                                            type="button"
+                                            onClick={() => handleAgentSend(suggestion)}
+                                            disabled={isAgentLoading}
+                                            className="group flex items-center justify-between rounded-xl border border-white/15 bg-white/[0.07] px-4 py-3 text-left text-sm text-emerald-50 transition hover:border-emerald-300/50 hover:bg-white/[0.13] disabled:opacity-60"
+                                        >
+                                            <span>{suggestion}</span>
+                                            <ChevronRight className="h-4 w-4 shrink-0 opacity-70 transition group-hover:translate-x-1" />
+                                        </button>
+                                    ))}
+                                </div>
+                            </div>
+
+                            <div className="m-3 sm:m-4 min-h-[430px] rounded-[1.5rem] bg-white p-4 sm:p-5 flex flex-col">
+                                <div className="flex items-center justify-between border-b border-gray-100 pb-4">
+                                    <div className="flex items-center gap-3">
+                                        <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-gradient-to-br from-emerald-500 to-teal-600 text-white shadow-lg shadow-emerald-500/20">
+                                            <Brain className="h-6 w-6" />
+                                        </div>
+                                        <div>
+                                            <p className="font-bold text-gray-900">EcoFarm Kisan Mitra</p>
+                                            <p className="flex items-center gap-1.5 text-xs font-medium text-emerald-600">
+                                                <span className="h-2 w-2 rounded-full bg-emerald-500" />
+                                                {language === "hi" ? "AI उपलब्ध है" : "AI is online"}
+                                            </p>
+                                        </div>
+                                    </div>
+                                    {agentMessages.length > 0 && (
+                                        <button
+                                            type="button"
+                                            onClick={() => setAgentMessages([])}
+                                            className="text-xs font-bold text-gray-400 hover:text-emerald-700"
+                                        >
+                                            {language === "hi" ? "नई चैट" : "Clear"}
+                                        </button>
+                                    )}
+                                </div>
+
+                                <div className="flex-1 space-y-3 overflow-y-auto py-4 max-h-[300px]">
+                                    {agentMessages.length === 0 ? (
+                                        <div className="flex h-full min-h-[220px] flex-col items-center justify-center text-center">
+                                            <div className="mb-3 flex h-16 w-16 items-center justify-center rounded-full bg-emerald-50 text-emerald-600">
+                                                <MessageCircle className="h-8 w-8" />
+                                            </div>
+                                            <p className="font-bold text-gray-800">
+                                                {language === "hi" ? "अपना खेती का सवाल लिखें" : "Start by asking a farming question"}
+                                            </p>
+                                            <p className="mt-1 max-w-xs text-sm text-gray-500">
+                                                {language === "hi"
+                                                    ? "फसल, राज्य या एकड़ की जानकारी देकर बेहतर जवाब पाएँ।"
+                                                    : "Add your crop, state and farm size for more accurate advice."}
+                                            </p>
+                                        </div>
+                                    ) : agentMessages.map((message, index) => (
+                                        <div key={`${message.role}-${index}`} className={`flex ${message.role === "user" ? "justify-end" : "justify-start"}`}>
+                                            <div className={`max-w-[86%] rounded-2xl px-4 py-3 text-sm leading-relaxed whitespace-pre-wrap ${
+                                                message.role === "user"
+                                                    ? "bg-emerald-600 text-white rounded-br-md"
+                                                    : message.error
+                                                        ? "border border-red-200 bg-red-50 text-red-700 rounded-bl-md"
+                                                        : "border border-gray-100 bg-slate-50 text-gray-700 rounded-bl-md"
+                                            }`}>
+                                                {message.text}
+                                            </div>
+                                        </div>
+                                    ))}
+                                    {isAgentLoading && (
+                                        <div className="flex justify-start">
+                                            <div className="flex items-center gap-1.5 rounded-2xl rounded-bl-md border border-gray-100 bg-slate-50 px-4 py-3">
+                                                <span className="h-2 w-2 animate-bounce rounded-full bg-emerald-500" />
+                                                <span className="h-2 w-2 animate-bounce rounded-full bg-emerald-500 [animation-delay:150ms]" />
+                                                <span className="h-2 w-2 animate-bounce rounded-full bg-emerald-500 [animation-delay:300ms]" />
+                                            </div>
+                                        </div>
+                                    )}
+                                </div>
+
+                                <form
+                                    onSubmit={(event) => {
+                                        event.preventDefault();
+                                        handleAgentSend();
+                                    }}
+                                    className="flex items-center gap-2 rounded-2xl border border-gray-200 bg-gray-50 p-2 focus-within:border-emerald-400 focus-within:ring-2 focus-within:ring-emerald-100"
+                                >
+                                    <input
+                                        value={agentInput}
+                                        onChange={(event) => setAgentInput(event.target.value)}
+                                        disabled={isAgentLoading}
+                                        placeholder={language === "hi" ? "अपनी फसल या समस्या लिखें..." : "Ask about your crop or farm problem..."}
+                                        className="min-w-0 flex-1 bg-transparent px-3 py-2 text-sm text-gray-800 outline-none placeholder:text-gray-400"
+                                    />
+                                    <button
+                                        type="submit"
+                                        disabled={isAgentLoading || !agentInput.trim()}
+                                        aria-label={language === "hi" ? "सवाल भेजें" : "Send question"}
+                                        className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-emerald-600 text-white shadow-md transition hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-40"
+                                    >
+                                        <ArrowRight className="h-5 w-5" />
+                                    </button>
+                                </form>
+                            </div>
                         </div>
                     </div>
                 </div>
