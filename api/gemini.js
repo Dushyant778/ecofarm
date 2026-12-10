@@ -25,10 +25,10 @@ export default async function handler(req, res) {
     }
 
     try {
-        const { question, imageBase64 } = req.body;
+        const { question, imageBase64, imageMimeType } = req.body;
 
-        if (!question || question.trim().length === 0) {
-            return res.status(400).json({ error: 'Question is required' });
+        if (!question && !imageBase64) {
+            return res.status(400).json({ error: 'Question or imageBase64 is required' });
         }
 
         // Get API key from environment variable (set in Vercel dashboard)
@@ -41,19 +41,21 @@ export default async function handler(req, res) {
             });
         }
 
-        const API_URL = 'https://generativelanguage.googleapis.com/v1beta/models/gemini-pro:generateContent';
+        const modelName = 'gemini-3.5-flash';
+        const API_URL = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent`;
 
         // Build request body
         const requestBody = {
             contents: [{
+                role: 'user',
                 parts: imageBase64
                     ? [
                         {
-                            text: `You are an expert agricultural advisor. Analyze this crop/farm image and answer: ${question}`
+                            text: `You are an expert agricultural advisor. Analyze this crop/farm image and answer: ${question || 'Diagnose any crop disease, symptoms, and treatments.'}`
                         },
                         {
                             inline_data: {
-                                mime_type: "image/jpeg",
+                                mime_type: imageMimeType || "image/jpeg",
                                 data: imageBase64
                             }
                         }
@@ -73,10 +75,11 @@ export default async function handler(req, res) {
         };
 
         // Call Gemini API
-        const response = await fetch(`${API_URL}?key=${API_KEY}`, {
+        const response = await fetch(API_URL, {
             method: 'POST',
             headers: {
                 'Content-Type': 'application/json',
+                'x-goog-api-key': API_KEY,
             },
             body: JSON.stringify(requestBody)
         });
@@ -105,7 +108,7 @@ export default async function handler(req, res) {
             success: true,
             answer: aiResponse.trim(),
             metadata: {
-                model: 'gemini-pro',
+                model: modelName,
                 timestamp: new Date().toISOString()
             }
         });

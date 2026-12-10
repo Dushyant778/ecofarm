@@ -3,12 +3,53 @@
  * Handles agricultural Q&A, Multimodal Plant Disease Vision Analysis, and Offline Agronomy Knowledge Base
  */
 
-// Read the key from an environment variable. Never put a real key directly in source code.
-const GEMINI_API_KEY =
-    (typeof process !== "undefined" && process.env?.REACT_APP_GEMINI_API_KEY) ||
-    (typeof process !== "undefined" && process.env?.GEMINI_API_KEY) ||
-    (typeof process !== "undefined" && process.env?.VITE_GEMINI_API_KEY) ||
+// Read the default key from environment variables (must use direct process.env.VAR_NAME for Parcel 2 static inlining).
+const ENV_GEMINI_API_KEY =
+    process.env.REACT_APP_GEMINI_API_KEY ||
+    process.env.GEMINI_API_KEY ||
     "";
+
+const GEMINI_STORAGE_KEY = "ecofarm_gemini_api_key";
+
+export function getStoredGeminiApiKey() {
+    try {
+        if (typeof window !== "undefined" && window.localStorage) {
+            return (window.localStorage.getItem(GEMINI_STORAGE_KEY) || "").trim();
+        }
+    } catch {
+        // ignore storage errors
+    }
+    return "";
+}
+
+export function setStoredGeminiApiKey(key) {
+    try {
+        if (typeof window !== "undefined" && window.localStorage) {
+            const cleaned = (key || "").trim();
+            if (cleaned) {
+                window.localStorage.setItem(GEMINI_STORAGE_KEY, cleaned);
+            } else {
+                window.localStorage.removeItem(GEMINI_STORAGE_KEY);
+            }
+        }
+    } catch {
+        // ignore storage errors
+    }
+}
+
+export function clearStoredGeminiApiKey() {
+    setStoredGeminiApiKey("");
+}
+
+export function getActiveGeminiApiKey(overrideKey = "") {
+    return (overrideKey || getStoredGeminiApiKey() || ENV_GEMINI_API_KEY || "").trim();
+}
+
+export function getGeminiKeySource() {
+    if (getStoredGeminiApiKey()) return "browser";
+    if (ENV_GEMINI_API_KEY) return "env";
+    return "none";
+}
 
 // Pre-compiled comprehensive plant pathology knowledge base for offline resilience
 export const OFFLINE_DISEASE_DATABASE = {
@@ -209,33 +250,39 @@ export const OFFLINE_DISEASE_DATABASE = {
 };
 
 /**
- * Direct Gemini REST generator with fallback models
+ * Direct Gemini REST generator with fallback models and structured error reporting
  */
-async function callGeminiREST(contents, generationConfig = {}) {
-    if (!GEMINI_API_KEY) {
-        throw new Error("GEMINI_API_KEY is not configured");
+async function callGeminiREST(contents, generationConfig = {}, options = {}) {
+    const apiKey = getActiveGeminiApiKey(options.apiKey);
+    if (!apiKey) {
+        const err = new Error("AI service is temporarily unavailable.");
+        err.status = 401;
+        throw err;
     }
 
-    const models = [
+    const models = options.models || [
+        "gemini-3.5-flash",
+        "gemini-3.5-flash-lite",
         "gemini-3-flash-preview",
-        "gemini-flash-latest",
-        "gemini-flash-lite-latest",
-        "gemini-2.5-flash-lite"
+        "gemini-flash-latest"
     ];
 
     let lastError = null;
 
     for (const model of models) {
         try {
-            const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${GEMINI_API_KEY}`;
+            const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
             const res = await fetch(url, {
                 method: "POST",
-                headers: { "Content-Type": "application/json" },
+                headers: {
+                    "Content-Type": "application/json",
+                    "x-goog-api-key": apiKey
+                },
                 body: JSON.stringify({
                     contents: contents,
                     generationConfig: {
                         temperature: 0.4,
-                        maxOutputTokens: 1500,
+                        maxOutputTokens: 2048,
                         ...generationConfig
                     }
                 })
@@ -243,15 +290,37 @@ async function callGeminiREST(contents, generationConfig = {}) {
 
             if (res.ok) {
                 const data = await res.json();
-                const text = data.candidates?.[0]?.content?.parts?.[0]?.text;
-                if (text) return text;
+                const parts = data.candidates?.[0]?.content?.parts || [];
+                const textPart = parts.find((p) => p.text && !p.thought) || parts.find((p) => p.text);
+                const text = textPart?.text;
+                if (text) {
+                    if (options.returnMeta) {
+                        return { text, modelUsed: data.modelVersion || model, rawApiResponse: data };
+                    }
+                    return text;
+                }
+                const blockReason = data.candidates?.[0]?.finishReason || data.promptFeedback?.blockReason;
+                lastError = new Error(`Model ${model} returned empty output${blockReason ? ` (${blockReason})` : ""}.`);
             } else {
                 const errData = await res.json().catch(() => ({}));
+                const apiMsg = errData?.error?.message || `HTTP ${res.status} ${res.statusText}`;
+                const err = new Error(`Gemini API (${res.status}): ${apiMsg}`);
+                err.status = res.status;
+                err.model = model;
+                lastError = err;
                 console.warn(`Model ${model} returned:`, errData);
+
+                // Stop retrying other models if the API key itself is unauthorized/invalid
+                if (res.status === 401 || res.status === 403 || apiMsg.toLowerCase().includes("api key")) {
+                    throw err;
+                }
             }
         } catch (e) {
             console.warn(`Gemini call for ${model} failed:`, e);
             lastError = e;
+            if (e?.status === 401 || e?.status === 403 || (e?.message && e.message.toLowerCase().includes("api key"))) {
+                throw e;
+            }
         }
     }
 
@@ -259,18 +328,100 @@ async function callGeminiREST(contents, generationConfig = {}) {
 }
 
 /**
- * Analyze crop disease from a base64 image or sample selection
- * Returns structured diagnostic data with remedies
+ * Validate a Gemini API key by making a lightweight generateContent call
  */
-export async function analyzeCropDisease(imageBase64, cropName = "", additionalNotes = "") {
+export async function testGeminiApiKey(apiKey = "") {
+    const key = getActiveGeminiApiKey(apiKey);
+    if (!key) {
+        return { ok: false, status: 400, message: "API key is empty." };
+    }
     try {
-        if (imageBase64 && !imageBase64.startsWith("sample_")) {
-            const cleanBase64 = imageBase64.replace(/^data:image\/[a-z]+;base64,/, "");
+        const res = await fetch(
+            "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent",
+            {
+                method: "POST",
+                headers: {
+                    "Content-Type": "application/json",
+                    "x-goog-api-key": key
+                },
+                body: JSON.stringify({
+                    contents: [{ role: "user", parts: [{ text: "OK" }] }],
+                    generationConfig: { maxOutputTokens: 4 }
+                })
+            }
+        );
+        if (res.ok) {
+            return { ok: true, status: 200, message: "Gemini API key verified and ready (gemini-3.5-flash-lite)." };
+        }
+        const errData = await res.json().catch(() => ({}));
+        return {
+            ok: false,
+            status: res.status,
+            message: errData?.error?.message || `API rejected key (HTTP ${res.status})`
+        };
+    } catch (err) {
+        return { ok: false, status: 0, message: err.message || "Network error while verifying key." };
+    }
+}
+
+/**
+ * Extract mimeType and base64 payload from a data URL (or fetch remote URL to base64)
+ */
+async function resolveImagePayload(imageInput) {
+    if (!imageInput || typeof imageInput !== "string") {
+        throw new Error("No image provided for diagnosis.");
+    }
+
+    const dataUrlMatch = imageInput.match(/^data:([^;]+);base64,(.+)$/s);
+    if (dataUrlMatch) {
+        return {
+            mimeType: dataUrlMatch[1] || "image/jpeg",
+            base64Data: dataUrlMatch[2]
+        };
+    }
+
+    if (imageInput.startsWith("http://") || imageInput.startsWith("https://")) {
+        const res = await fetch(imageInput);
+        if (!res.ok) {
+            throw new Error(`Failed to load image URL for API analysis (HTTP ${res.status}).`);
+        }
+        const blob = await res.blob();
+        const mimeType = blob.type && blob.type.startsWith("image/") ? blob.type : "image/jpeg";
+        const base64Data = await new Promise((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onloadend = () => {
+                const result = String(reader.result || "");
+                const idx = result.indexOf(",");
+                resolve(idx >= 0 ? result.slice(idx + 1) : result);
+            };
+            reader.onerror = () => reject(new Error("Failed to read image bytes."));
+            reader.readAsDataURL(blob);
+        });
+        return { mimeType, base64Data };
+    }
+
+    // Raw base64 fallback
+    return {
+        mimeType: "image/jpeg",
+        base64Data: imageInput
+    };
+}
+
+/**
+ * Analyze crop disease from an image (data URL, remote URL, or base64) via Gemini Vision API.
+ * When strictApi is true (default), throws real API errors instead of returning mocked offline data.
+ */
+export async function analyzeCropDisease(imageInput, cropName = "", additionalNotes = "", options = {}) {
+    const { strictApi = true, apiKey = "" } = options;
+
+    try {
+        if (imageInput && !imageInput.startsWith("sample_")) {
+            const { mimeType, base64Data } = await resolveImagePayload(imageInput);
 
             const prompt = `You are a Chief Agricultural Scientist and Crop Pathologist specialized in Indian and global farming.
-Analyze this crop leaf/plant image carefully and diagnose any disease, nutrient deficiency, or pest infection.
+Analyze this crop leaf/plant image carefully and diagnose any disease, nutrient deficiency, or pest infection visible in the image.
 
-Provide a structured JSON response ONLY (no markdown backticks, no markdown formatting outside JSON) matching this exact format:
+Provide a structured JSON response ONLY (no markdown backticks, no text outside JSON) matching this exact format:
 {
   "name": "Disease English Name with (Scientific Name)",
   "hindiName": "रोग का नाम (हिंदी में)",
@@ -278,7 +429,7 @@ Provide a structured JSON response ONLY (no markdown backticks, no markdown form
   "confidence": 95,
   "severity": "Mild" | "Moderate" | "Severe" | "None",
   "symptoms": [
-    "Symptom bullet 1 describing visual cues",
+    "Symptom bullet 1 describing visual cues seen in the image",
     "Symptom bullet 2"
   ],
   "organicRemedies": [
@@ -286,7 +437,7 @@ Provide a structured JSON response ONLY (no markdown backticks, no markdown form
     "Cultural field practice 2"
   ],
   "chemicalTreatments": [
-    "Chemical brand/active ingredient 1 with exact dosage per liter/acre (e.g., Mancozeb 75% WP @ 2.5g/L)",
+    "Chemical active ingredient 1 with exact dosage per liter/acre (e.g., Mancozeb 75% WP @ 2.5g/L)",
     "Safety instructions & withholding period"
   ],
   "prevention": [
@@ -295,39 +446,67 @@ Provide a structured JSON response ONLY (no markdown backticks, no markdown form
   ]
 }
 
-Crop Hint / Farmer Note: ${cropName || "Unknown"} - ${additionalNotes || "None"}.
-If the plant is completely healthy, set severity to "None" and give growth tonic maintenance tips.`;
+Crop Hint / Farmer Note: ${cropName || "Detect from image"} - ${additionalNotes || "None"}.
+If the plant appears completely healthy, set severity to "None" and provide maintenance tips. If the image does not show a plant/leaf, clearly state that in "name" and "symptoms" and set severity to "None".`;
 
             const contents = [
                 {
+                    role: "user",
                     parts: [
                         { text: prompt },
                         {
                             inline_data: {
-                                mime_type: "image/jpeg",
-                                data: cleanBase64
+                                mime_type: mimeType,
+                                data: base64Data
                             }
                         }
                     ]
                 }
             ];
 
-            const rawResponse = await callGeminiREST(contents);
-            const cleaned = rawResponse.replace(/```json/g, "").replace(/```/g, "").trim();
+            const { text: rawResponse, modelUsed } = await callGeminiREST(
+                contents,
+                {
+                    temperature: 0.3,
+                    maxOutputTokens: 2048,
+                    responseMimeType: "application/json"
+                },
+                { apiKey, returnMeta: true }
+            );
+
+            const cleaned = rawResponse.replace(/```json/gi, "").replace(/```/g, "").trim();
             const parsed = JSON.parse(cleaned);
+
             return {
-                ...parsed,
+                name: parsed.name || "Diagnosis Completed",
+                hindiName: parsed.hindiName || "",
+                crop: parsed.crop || cropName || "Detected Crop",
+                confidence: typeof parsed.confidence === "number" ? parsed.confidence : 90,
+                severity: parsed.severity || "Moderate",
+                symptoms: Array.isArray(parsed.symptoms) ? parsed.symptoms : [],
+                organicRemedies: Array.isArray(parsed.organicRemedies) ? parsed.organicRemedies : [],
+                chemicalTreatments: Array.isArray(parsed.chemicalTreatments) ? parsed.chemicalTreatments : [],
+                prevention: Array.isArray(parsed.prevention) ? parsed.prevention : [],
                 source: "gemini_ai",
+                modelUsed,
+                rawJson: parsed,
                 timestamp: new Date().toISOString()
             };
         }
     } catch (err) {
-        console.warn("Gemini vision analysis failed or returned non-JSON, falling back to expert pathology engine:", err);
+        console.warn("Gemini vision analysis failed:", err);
+        if (strictApi) {
+            throw err;
+        }
     }
 
-    // Intelligent Fallback Matcher based on crop or sample identifier
+    if (strictApi) {
+        throw new Error("A valid leaf image is required for diagnosis.");
+    }
+
+    // Intelligent Fallback Matcher (only used when strictApi is explicitly false)
     let matchedKey = "general_healthy";
-    const lookupStr = (cropName + " " + additionalNotes + " " + imageBase64).toLowerCase();
+    const lookupStr = (cropName + " " + additionalNotes + " " + imageInput).toLowerCase();
 
     if (lookupStr.includes("tomato") && (lookupStr.includes("late") || lookupStr.includes("blight"))) {
         matchedKey = "tomato_late_blight";
@@ -358,7 +537,9 @@ If the plant is completely healthy, set severity to "None" and give growth tonic
 /**
  * Get AI response for agricultural questions using Google Gemini API
  */
-export async function getAIResponse(question, language = "en") {
+export async function getAIResponse(question, language = "en", options = {}) {
+    const { strictApi = false, returnMeta = false, history = [], apiKey = "" } = options;
+
     const langInstructions = {
         hi: "Reply in simple, helpful Hindi (Devanagari script) with English terms in brackets where helpful for a farmer.",
         mr: "Reply in clear Marathi for farmers.",
@@ -367,21 +548,46 @@ export async function getAIResponse(question, language = "en") {
         en: "Reply in clear, practical, farmer-friendly English with metric units and local Indian crop context where applicable."
     };
 
-    const prompt = `You are "EcoFarm Kisan Mitra", an expert Indian agricultural advisor.
+    const systemPrompt = `You are "EcoFarm Kisan Mitra", an expert Indian agricultural advisor.
 ${langInstructions[language] || langInstructions.en}
-Farmer Question: ${question}
 
 Provide actionable, practical advice covering:
-1. Direct answer in simple points.
-2. Recommended fertilizers / treatments with exact dosage per acre / bigha.
-3. Precautions and cost-saving organic tips. Keep answer structured and readable.`;
+1. Direct answer in simple numbered or bullet points.
+2. Recommended fertilizers, irrigation, or treatments with exact dosage per acre / bigha where relevant.
+3. Precautions and cost-saving organic tips. Keep the answer concise, structured, and easy to read.`;
+
+    const recentTurns = Array.isArray(history)
+        ? history
+              .filter((m) => m && !m.error && m.text)
+              .slice(-6)
+              .map((m) => ({
+                  role: m.role === "assistant" ? "model" : "user",
+                  parts: [{ text: m.text }]
+              }))
+        : [];
+
+    const contents = [
+        ...recentTurns,
+        {
+            role: "user",
+            parts: [{ text: `${systemPrompt}\n\nFarmer Question: ${question}` }]
+        }
+    ];
 
     try {
-        const contents = [{ parts: [{ text: prompt }] }];
-        return await callGeminiREST(contents);
+        const res = await callGeminiREST(
+            contents,
+            { temperature: 0.4, maxOutputTokens: 1500 },
+            { apiKey, returnMeta: true }
+        );
+        return returnMeta ? res : res.text;
     } catch (error) {
-        console.warn("Direct Gemini failed, using rule-based agronomy assistant:", error);
-        return getOfflineAgronomyResponse(question, language);
+        console.warn("Direct Gemini failed:", error);
+        if (strictApi) {
+            throw error;
+        }
+        const fallbackText = getOfflineAgronomyResponse(question, language);
+        return returnMeta ? { text: fallbackText, modelUsed: "offline_fallback" } : fallbackText;
     }
 }
 

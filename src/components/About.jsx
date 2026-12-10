@@ -203,7 +203,7 @@ export default function About() {
                     {techTab === "vision" && (
                         <div>
                             <h4 className="text-base font-bold text-slate-900 dark:text-white mb-2 flex items-center gap-2">
-                                <span>Multimodal Google Gemini Vision + Offline Heuristic Classifier</span>
+                                <span>Multimodal AI Crop Vision & Pathology Engine</span>
                             </h4>
                             <p>
                                 The <strong>Disease Doctor</strong> utilizes WebRTC high-resolution camera stream capture to analyze leaf foliar pathology. Images are processed using multimodal prompts that output structured JSON prescriptions with botanical pathogen taxonomy, organic neem/trichoderma biocontrol dosages, chemical active ingredient concentrations per liter, and harvest safety waiting periods (PHI). If internet is unavailable, an embedded offline engine covers 30+ major crop diseases seamlessly.

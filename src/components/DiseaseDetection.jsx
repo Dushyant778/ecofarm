@@ -19,9 +19,10 @@ import {
     HeartPulse,
     Eye,
     RotateCcw,
-    Zap
+    Zap,
+    XCircle
 } from "lucide-react";
-import { analyzeCropDisease, OFFLINE_DISEASE_DATABASE } from "../utils/geminiAPI";
+import { analyzeCropDisease } from "../utils/geminiAPI";
 import { useFarmStore } from "../utils/languageStore";
 
 // Pre-defined sample diseased leaves for quick testing & demonstration
@@ -81,6 +82,7 @@ export default function DiseaseDetection() {
     const [isCameraActive, setIsCameraActive] = useState(false);
     const [isAnalyzing, setIsAnalyzing] = useState(false);
     const [diagnosisResult, setDiagnosisResult] = useState(null);
+    const [apiError, setApiError] = useState(null);
     const [isSpeaking, setIsSpeaking] = useState(false);
     const [facingMode, setFacingMode] = useState("environment"); // rear camera on mobile
     const [activeTab, setActiveTab] = useState("organic"); // 'organic' | 'chemical' | 'prevention'
@@ -164,6 +166,33 @@ export default function DiseaseDetection() {
         runDiagnosis(dataUrl);
     };
 
+    // Normalize/resize uploaded images so large mobile photos stay within API payload limits
+    const prepareImageForApi = (dataUrl) =>
+        new Promise((resolve) => {
+            const img = new Image();
+            img.onload = () => {
+                const maxDim = 1280;
+                let { width, height } = img;
+                if (width <= maxDim && height <= maxDim) {
+                    resolve(dataUrl);
+                    return;
+                }
+                const scale = Math.min(maxDim / width, maxDim / height);
+                const canvas = document.createElement("canvas");
+                canvas.width = Math.round(width * scale);
+                canvas.height = Math.round(height * scale);
+                const ctx = canvas.getContext("2d");
+                if (!ctx) {
+                    resolve(dataUrl);
+                    return;
+                }
+                ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+                resolve(canvas.toDataURL("image/jpeg", 0.88));
+            };
+            img.onerror = () => resolve(dataUrl);
+            img.src = dataUrl;
+        });
+
     // Handle file upload
     const handleFileUpload = (e) => {
         const file = e.target.files?.[0];
@@ -171,50 +200,40 @@ export default function DiseaseDetection() {
 
         stopCamera();
         const reader = new FileReader();
-        reader.onload = () => {
-            setImagePreview(reader.result);
-            runDiagnosis(reader.result);
+        reader.onload = async () => {
+            const normalized = await prepareImageForApi(reader.result);
+            setImagePreview(normalized);
+            runDiagnosis(normalized);
         };
         reader.readAsDataURL(file);
+        e.target.value = "";
     };
 
-    // Select pre-set sample leaf
+    // Select pre-set sample leaf (analyzed via backend AI vision service)
     const selectSampleLeaf = (sample) => {
         stopCamera();
         setSelectedCrop(sample.crop);
         setImagePreview(sample.image);
-        runDiagnosis(sample.id, sample.crop, sample.diseaseKey);
+        runDiagnosis(sample.image, sample.crop);
     };
 
     // Perform AI diagnosis
-    const runDiagnosis = async (imgData, crop = selectedCrop, sampleKey = null) => {
+    const runDiagnosis = async (imgData, crop = selectedCrop) => {
         setIsAnalyzing(true);
         setDiagnosisResult(null);
+        setApiError(null);
         if (speechSynthRef.current) speechSynthRef.current.cancel();
         setIsSpeaking(false);
 
         try {
-            if (sampleKey && OFFLINE_DISEASE_DATABASE[sampleKey]) {
-                // Instant diagnosis from sample database
-                await new Promise((r) => setTimeout(r, 600)); // Smooth UI feel
-                const diagData = {
-                    ...OFFLINE_DISEASE_DATABASE[sampleKey],
-                    source: "offline_expert_engine",
-                    timestamp: new Date().toISOString()
-                };
-                setDiagnosisResult(diagData);
-                saveDiagnosisToHistory(diagData);
-            } else {
-                const result = await analyzeCropDisease(imgData, crop, additionalNotes);
-                setDiagnosisResult(result);
-                saveDiagnosisToHistory(result);
-            }
+            const result = await analyzeCropDisease(imgData, crop, additionalNotes, { strictApi: true });
+            setDiagnosisResult(result);
+            saveDiagnosisToHistory(result);
         } catch (err) {
             console.error("Diagnosis error:", err);
-            // Graceful fallback
-            const fallbackDiag = OFFLINE_DISEASE_DATABASE["tomato_early_blight"];
-            setDiagnosisResult(fallbackDiag);
-            saveDiagnosisToHistory(fallbackDiag);
+            setApiError({
+                message: "Unable to complete leaf diagnosis right now. Please check your internet connection and try again."
+            });
         } finally {
             setIsAnalyzing(false);
         }
@@ -506,8 +525,40 @@ export default function DiseaseDetection() {
                         </div>
                     )}
 
+                    {/* Diagnosis Error State */}
+                    {!isAnalyzing && apiError && (
+                        <div className="bg-white dark:bg-slate-800 rounded-3xl p-8 sm:p-10 shadow-xl border-2 border-rose-200 dark:border-rose-900/60 space-y-5">
+                            <div className="flex items-start gap-4">
+                                <div className="w-12 h-12 rounded-2xl bg-rose-100 dark:bg-rose-950 flex items-center justify-center text-rose-600 shrink-0">
+                                    <XCircle className="w-6 h-6" />
+                                </div>
+                                <div className="space-y-1.5">
+                                    <h3 className="text-lg font-black text-slate-900 dark:text-white">
+                                        Could Not Analyze Leaf Image
+                                    </h3>
+                                    <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+                                        {apiError.message}
+                                    </p>
+                                </div>
+                            </div>
+
+                            {imagePreview && (
+                                <div className="pt-1">
+                                    <button
+                                        type="button"
+                                        onClick={() => runDiagnosis(imagePreview, selectedCrop)}
+                                        className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-2 transition shadow"
+                                    >
+                                        <RefreshCw className="w-4 h-4" />
+                                        <span>Retry Analysis</span>
+                                    </button>
+                                </div>
+                            )}
+                        </div>
+                    )}
+
                     {/* Empty State before selection */}
-                    {!isAnalyzing && !diagnosisResult && (
+                    {!isAnalyzing && !apiError && !diagnosisResult && (
                         <div className="bg-white dark:bg-slate-800 rounded-3xl p-12 shadow-xl border border-slate-200 dark:border-slate-700 text-center space-y-6 flex flex-col items-center justify-center min-h-[480px]">
                             <div className="w-20 h-20 bg-emerald-100 dark:bg-emerald-950/60 rounded-3xl flex items-center justify-center text-emerald-600 shadow-inner">
                                 <HeartPulse className="w-10 h-10" />
@@ -517,7 +568,7 @@ export default function DiseaseDetection() {
                                     Awaiting Leaf Image
                                 </h3>
                                 <p className="text-sm text-slate-500 dark:text-slate-400 leading-relaxed">
-                                    Capture a live leaf through your device camera, upload a photo, or choose one of the quick test samples to receive an instant diagnostic prescription.
+                                    Capture a live leaf through your device camera, upload a photo, or choose a quick test sample to receive an instant diagnostic prescription.
                                 </p>
                             </div>
                         </div>
@@ -601,7 +652,7 @@ export default function DiseaseDetection() {
                                         </span>
                                     </div>
                                     <span className="text-[11px] text-slate-400">
-                                        Engine: {diagnosisResult.source === "gemini_ai" ? "Gemini Multimodal AI" : "Agronomy Expert Database"}
+                                        Engine: EcoFarm AI Crop Pathologist
                                     </span>
                                 </div>
                             </div>

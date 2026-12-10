@@ -71,22 +71,28 @@ export default function Market() {
 
     const fetchLiveAgriNews = async (cat = newsCategory) => {
         setIsLoadingNews(true);
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), 4000);
         try {
-            let query = "agriculture india farmer MSP crop";
+            let query = "agriculture india farmer MSP rabi crop";
             if (cat === "Govt Policies & Subsidies") {
-                query = "PM Kisan scheme subsidy agriculture fertilizer india";
+                query = "PM Kisan AgriStack fertilizer subsidy agriculture india";
             } else if (cat === "Weather & Agro-Meteorology") {
-                query = "monsoon rain weather agriculture crop IMD india";
+                query = "IMD winter forecast weather agriculture rabi crop india";
             } else if (cat === "Commodity & Mandi Trends") {
-                query = "mandi price wheat mustard paddy MSP procurement india";
+                query = "mandi price wheat mustard onion paddy MSP india";
             } else if (cat === "Agritech & Innovation") {
-                query = "ICAR agritech drone organic precision farming india";
+                query = "ICAR agritech drone PMFBY precision farming india";
             }
 
-            const encodedRssUrl = encodeURIComponent(`https://news.google.com/rss/search?q=${encodeURIComponent(query)}&hl=en-IN&gl=IN&ceid=IN:en`);
+            const langParams = language === "hi" ? "hl=hi&gl=IN&ceid=IN:hi" : "hl=en-IN&gl=IN&ceid=IN:en";
+            const encodedRssUrl = encodeURIComponent(`https://news.google.com/rss/search?q=${encodeURIComponent(query)}&${langParams}`);
             const apiUrl = `https://api.rss2json.com/v1/api.json?rss_url=${encodedRssUrl}`;
 
-            const res = await fetch(apiUrl);
+            const res = await fetch(apiUrl, { signal: controller.signal });
+            if (!res.ok) {
+                throw new Error(`HTTP ${res.status}`);
+            }
             const data = await res.json();
 
             if (data.status === "ok" && data.items && data.items.length > 0) {
@@ -117,12 +123,15 @@ export default function Market() {
             } else {
                 setLiveNews(AGRI_NEWS_ARTICLES);
                 setIsLiveApiActive(false);
+                setLastUpdated("Dec 2026 Bulletin");
             }
         } catch (err) {
-            console.warn("Live news API error, fallback to curated feed:", err);
+            console.warn("Live news API unavailable, using December 2026 curated bulletin:", err);
             setLiveNews(AGRI_NEWS_ARTICLES);
             setIsLiveApiActive(false);
+            setLastUpdated("Dec 2026 Bulletin");
         } finally {
+            clearTimeout(timeoutId);
             setIsLoadingNews(false);
         }
     };
@@ -142,8 +151,8 @@ export default function Market() {
     const [qaList, setQaList] = useState([
         {
             id: 1,
-            question: "What is the expected MSP procurement rate for Wheat in UP this season?",
-            answer: "The Government of India has fixed the Wheat MSP at ₹2,275 per quintal. UP procurement centers are actively accepting registrations via e-Uparjan.",
+            question: "What is the current Wheat MSP rate for Rabi procurement in UP?",
+            answer: "Wheat MSP is ₹2,585/Qtl for RMS 2026-27 (and notified at ₹2,610/Qtl for RMS 2027-28). UP procurement registrations run via e-Uparjan with AgriStack Farmer ID linkage.",
             author: "Ramesh Kumar (Meerut)",
             category: "mandi",
             time: "2 hours ago"
@@ -208,6 +217,12 @@ export default function Market() {
         }
     };
 
+    const getLocalizedArticle = (article) => ({
+        title: language === "hi" && article.hindiTitle ? article.hindiTitle : article.title,
+        summary: language === "hi" && article.hindiSummary ? article.hindiSummary : article.summary,
+        takeaway: language === "hi" && article.hindiTakeaway ? article.hindiTakeaway : article.importantTakeaway
+    });
+
     // Text to Speech for News Articles
     const handleToggleSpeak = (article) => {
         if (!speechSynthRef.current) return;
@@ -218,9 +233,11 @@ export default function Market() {
             return;
         }
 
+        const localized = getLocalizedArticle(article);
         speechSynthRef.current.cancel();
-        const textToRead = `${article.title}. ${article.summary}. Important Takeaway: ${article.importantTakeaway}`;
+        const textToRead = `${localized.title}. ${localized.summary}. ${language === "hi" ? "मुख्य सलाह" : "Important Takeaway"}: ${localized.takeaway}`;
         const utterance = new SpeechSynthesisUtterance(textToRead);
+        utterance.lang = language === "hi" ? "hi-IN" : "en-IN";
         utterance.rate = 0.95;
         utterance.onend = () => setSpeakingArticleId(null);
         utterance.onerror = () => setSpeakingArticleId(null);
@@ -230,8 +247,9 @@ export default function Market() {
     };
 
     const handleShareWhatsApp = (article) => {
+        const localized = getLocalizedArticle(article);
         const text = encodeURIComponent(
-            `🌾 *EcoFarm Agri News*\n\n*${article.title}*\n\n${article.summary}\n\n👉 Important Takeaway: ${article.importantTakeaway}\n\nRead more on EcoFarm: http://localhost:3000/News`
+            `🌾 *EcoFarm Agri News*\n\n*${localized.title}*\n\n${localized.summary}\n\n👉 Key Takeaway: ${localized.takeaway}\n\nRead more on EcoFarm: ${window.location.origin}/News`
         );
         window.open(`https://api.whatsapp.com/send?text=${text}`, "_blank");
     };
@@ -300,7 +318,9 @@ export default function Market() {
         const matchesSearch =
             !q ||
             article.title.toLowerCase().includes(q) ||
+            (article.hindiTitle && article.hindiTitle.toLowerCase().includes(q)) ||
             (article.summary && article.summary.toLowerCase().includes(q)) ||
+            (article.hindiSummary && article.hindiSummary.toLowerCase().includes(q)) ||
             (article.source && article.source.toLowerCase().includes(q));
         return matchesCategory && matchesSearch;
     });
@@ -376,7 +396,7 @@ export default function Market() {
                     }`}
                 >
                     <Newspaper className="w-4 h-4" />
-                    <span>📰 Agri-Newsroom ({AGRI_NEWS_ARTICLES.length})</span>
+                    <span>📰 Agri-Newsroom ({currentNewsPool.length})</span>
                 </button>
 
                 <button
@@ -449,14 +469,23 @@ export default function Market() {
                                         <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500"></span>
                                     </span>
                                     <h3 className="text-sm font-black text-white">
-                                        {language === "hi" ? "लाइव कृषि समाचार व APMC फीड (API Active)" : "Live Agricultural News Feed (API Stream)"}
+                                        {isLiveApiActive
+                                            ? language === "hi"
+                                                ? "लाइव कृषि समाचार व APMC फीड (API Active)"
+                                                : "Live Agricultural News Feed (API Stream)"
+                                            : language === "hi"
+                                            ? "कृषि न्यूज़ रूम • दिसंबर 2026 सत्यापित बुलेटिन"
+                                            : "Agri-Newsroom • December 2026 Verified Bulletin"}
                                     </h3>
                                 </div>
                                 <p className="text-xs text-emerald-200/80 mt-0.5">
-                                    {language === "hi"
-                                        ? `राष्ट्रीय कृषि स्रोतों से सीधे ताज़ा समाचार • अंतिम अपडेट: ${lastUpdated}`
-                                        : `Real-time syndicated feed from verified Indian agri desks • Last updated: ${lastUpdated}`
-                                    }
+                                    {isLiveApiActive
+                                        ? language === "hi"
+                                            ? `राष्ट्रीय कृषि स्रोतों से सीधे ताज़ा समाचार • अंतिम अपडेट: ${lastUpdated}`
+                                            : `Real-time syndicated feed from verified Indian agri desks • Last updated: ${lastUpdated}`
+                                        : language === "hi"
+                                        ? `PIB, IMD, AgriStack व APMC से संकलित दिसंबर 2026 के प्रमुख समाचार • ${lastUpdated}`
+                                        : `Curated December 2026 updates from PIB, IMD, AgriStack & APMC desks • ${lastUpdated}`}
                                 </p>
                             </div>
                         </div>
@@ -524,7 +553,9 @@ export default function Market() {
                         </div>
                     ) : (
                         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-                            {filteredNews.map((article) => (
+                            {filteredNews.map((article) => {
+                                const localized = getLocalizedArticle(article);
+                                return (
                                 <div
                                     key={article.id}
                                     className="bg-white dark:bg-slate-800 rounded-3xl overflow-hidden shadow-lg border border-slate-200 dark:border-slate-700 flex flex-col justify-between hover:shadow-2xl transition duration-300"
@@ -534,7 +565,7 @@ export default function Market() {
                                         <div className="relative h-48 overflow-hidden">
                                             <img
                                                 src={article.image}
-                                                alt={article.title}
+                                                alt={localized.title}
                                                 className="w-full h-full object-cover hover:scale-105 transition duration-500"
                                             />
                                             <div className="absolute top-3 left-3 px-2.5 py-0.5 bg-black/60 backdrop-blur-md rounded-full text-[10px] font-bold text-white flex items-center space-x-1">
@@ -558,11 +589,11 @@ export default function Market() {
                                             </div>
 
                                             <h3 className="text-base font-black text-slate-900 dark:text-white leading-snug line-clamp-2">
-                                                {article.title}
+                                                {localized.title}
                                             </h3>
 
                                             <p className="text-xs text-slate-600 dark:text-slate-300 line-clamp-3 leading-relaxed">
-                                                {article.summary}
+                                                {localized.summary}
                                             </p>
 
                                             {/* Key Takeaway Box */}
@@ -571,7 +602,7 @@ export default function Market() {
                                                     💡 {language === "hi" ? "किसान के लिए मुख्य सलाह:" : "Key Farmer Takeaway:"}
                                                 </span>
                                                 <span className="text-slate-700 dark:text-slate-300 font-medium text-[11px] leading-relaxed">
-                                                    {article.importantTakeaway}
+                                                    {localized.takeaway}
                                                 </span>
                                             </div>
                                         </div>
@@ -623,7 +654,8 @@ export default function Market() {
                                         </div>
                                     </div>
                                 </div>
-                            ))}
+                                );
+                            })}
                         </div>
                     )}
                 </div>
@@ -886,7 +918,9 @@ export default function Market() {
                         </div>
 
                         <p className="text-sm font-semibold text-emerald-100">
-                            {DAILY_FARMER_POLL.question}
+                            {language === "hi" && DAILY_FARMER_POLL.hindiQuestion
+                                ? DAILY_FARMER_POLL.hindiQuestion
+                                : DAILY_FARMER_POLL.question}
                         </p>
 
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2">
@@ -901,7 +935,9 @@ export default function Market() {
                                             : "bg-white/15 hover:bg-white/25 text-white border border-white/20"
                                     }`}
                                 >
-                                    <span>{opt.text}</span>
+                                    <span>
+                                        {language === "hi" && opt.hindiText ? opt.hindiText : opt.text}
+                                    </span>
                                     {pollVoted && (
                                         <span className="font-mono text-xs">{opt.percentage}%</span>
                                     )}

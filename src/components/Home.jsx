@@ -248,12 +248,17 @@ export default function Home() {
         setIsAgentLoading(true);
 
         try {
-            const answer = await getAIResponse(question, language);
+            const response = await getAIResponse(question, language, {
+                strictApi: true,
+                returnMeta: true,
+                history: agentMessages
+            });
             setAgentMessages((current) => [
                 ...current,
-                { role: "assistant", text: answer }
+                { role: "assistant", text: response.text }
             ]);
         } catch (error) {
+            console.error("Kisan Mitra error:", error);
             setAgentMessages((current) => [
                 ...current,
                 {
